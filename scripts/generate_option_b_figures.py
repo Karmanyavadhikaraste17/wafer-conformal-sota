@@ -407,6 +407,103 @@ def fig8_error_taxonomy():
     plt.close(fig)
 
 
+def fig9_wm811k_real_shift():
+    wm = pd.read_csv(os.path.join(AUDIT_DIR, "wm811k_real_lot_shift_audit.csv"))
+    aci = pd.read_csv(os.path.join(AUDIT_DIR, "aci_recalibration_baseline.csv"))
+
+    methods = ["Static_Split", "Periodic_Recal_k250", "Rolling_Recal_k1", "Online_ACI"]
+    mlbls = ["Static\nSplit", "Periodic\n(k=250)", "Rolling\n(k=1)", "Online\nACI"]
+    x = np.arange(len(methods))
+    w = 0.19
+
+    # Panel (a): Stream A (WithinTest_Burst) Overall vs Min 500-Wafer Sliding Coverage
+    wm_a = wm[(wm["stream"] == "Stream_A_WithinTest_Burst") & (wm["eval_type"] == "5seed_mean")]
+    def _vals(df, col, filt_col, filt_val):
+        sub = df[df[filt_col] == filt_val].set_index("method")
+        return [float(sub.loc[m, col]) for m in methods]
+
+    zs_ov = _vals(wm_a, "overall_cov_pct", "classifier", "ZeroShot_C0_C8")
+    zs_m5 = _vals(wm_a, "min_500w_cov_pct", "classifier", "ZeroShot_C0_C8")
+    lp_ov = _vals(wm_a, "overall_cov_pct", "classifier", "LinearProbe_WM811K")
+    lp_m5 = _vals(wm_a, "min_500w_cov_pct", "classifier", "LinearProbe_WM811K")
+
+    # Panel (b): Synthetic Drift Onset-500 vs P3 Recovery (5-seed mean)
+    aci_m = aci[aci["eval_type"] == "5seed_mean"]
+    p_on = _vals(aci_m, "phase2_onset500_cov_pct", "scenario", "primary")
+    p_rc = _vals(aci_m, "phase3_cov_pct", "scenario", "primary")
+    m_on = _vals(aci_m, "phase2_onset500_cov_pct", "scenario", "maintenance")
+    m_rc = _vals(aci_m, "phase3_cov_pct", "scenario", "maintenance")
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(9.4, 3.25), dpi=300)
+
+    # Panel (a) bars
+    b1 = ax1.bar(x - 1.5 * w, zs_ov, w, color="#93C5FD", edgecolor="#1E3A8A", lw=0.6, label="ZeroShot Overall")
+    b2 = ax1.bar(x - 0.5 * w, zs_m5, w, color="#1D4ED8", edgecolor="#0F172A", lw=0.6, label="ZeroShot Min-500W")
+    b3 = ax1.bar(x + 0.5 * w, lp_ov, w, color="#86EFAC", edgecolor="#14532D", lw=0.6, label="LinearProbe Overall")
+    b4 = ax1.bar(x + 1.5 * w, lp_m5, w, color="#15803D", edgecolor="#0F172A", lw=0.6, label="LinearProbe Min-500W")
+    ax1.axhline(90.0, color="#0F172A", ls="--", lw=1.2, label="Target 90%")
+
+    for b in list(b2) + list(b4):
+        h = b.get_height()
+        ax1.text(b.get_x() + b.get_width() / 2, h - 1.2, f"{h:.1f}", ha="center", va="top",
+                 fontsize=7.4, fontweight="bold", color="white", rotation=90)
+    for b in list(b1) + list(b3):
+        h = b.get_height()
+        if h < 88.5:
+            ax1.text(b.get_x() + b.get_width() / 2, h - 1.2, f"{h:.1f}", ha="center", va="top",
+                     fontsize=7.2, fontweight="bold", color="#0F172A", rotation=90)
+        else:
+            ax1.text(b.get_x() + b.get_width() / 2, max(h + 1.0, 91.0), f"{h:.1f}", ha="center", va="bottom",
+                     fontsize=7.2, fontweight="bold", color="#1E293B", rotation=90)
+
+    ax1.set_xticks(x)
+    ax1.set_xticklabels(mlbls, fontsize=9.0)
+    ax1.set_ylim(30, 119)
+    ax1.set_yticks([30, 45, 60, 75, 90, 100])
+    ax1.set_ylabel("Empirical coverage (%)", fontsize=10.5)
+    ax1.set_title("(a) Real WM-811K Stream A (1,067 lots)", fontsize=10.5)
+    ax1.tick_params(axis="y", labelsize=9.5)
+    ax1.grid(axis="y", ls=":", alpha=0.45)
+    ax1.legend(fontsize=7.1, loc="upper center", ncol=3, frameon=True, framealpha=0.95,
+               columnspacing=0.9, handlelength=1.4, handletextpad=0.4)
+    ax1.spines["top"].set_visible(False)
+    ax1.spines["right"].set_visible(False)
+
+    # Panel (b) bars
+    c1 = ax2.bar(x - 1.5 * w, p_on, w, color="#EA580C", edgecolor="#0F172A", lw=0.6, label="Main Onset-500")
+    c2 = ax2.bar(x - 0.5 * w, p_rc, w, color="#FED7AA", edgecolor="#9A3412", lw=0.6, label="Main P3 Recov.")
+    c3 = ax2.bar(x + 0.5 * w, m_on, w, color="#991B1B", edgecolor="#0F172A", lw=0.6, label="Maint. Onset-500")
+    c4 = ax2.bar(x + 1.5 * w, m_rc, w, color="#FECACA", edgecolor="#7F1D1D", lw=0.6, label="Maint. P3 Recov.")
+    ax2.axhline(90.0, color="#0F172A", ls="--", lw=1.2, label="Target 90%")
+
+    for b in list(c1) + list(c3):
+        h = b.get_height()
+        ax2.text(b.get_x() + b.get_width() / 2, h - 0.5, f"{h:.1f}", ha="center", va="top",
+                 fontsize=7.4, fontweight="bold", color="white", rotation=90)
+    for b in list(c2) + list(c4):
+        h = b.get_height()
+        y_txt = max(h + 0.35, 90.45) if h >= 89.2 else h + 0.35
+        ax2.text(b.get_x() + b.get_width() / 2, y_txt, f"{h:.1f}", ha="center", va="bottom",
+                 fontsize=7.2, fontweight="bold", color="#1E293B", rotation=90)
+
+    ax2.set_xticks(x)
+    ax2.set_xticklabels(mlbls, fontsize=9.0)
+    ax2.set_ylim(70, 102.5)
+    ax2.set_yticks([70, 75, 80, 85, 90, 95])
+    ax2.set_ylabel("Empirical coverage (%)", fontsize=10.5)
+    ax2.set_title("(b) Synthetic Drift: Onset vs. Recovery", fontsize=10.5)
+    ax2.tick_params(axis="y", labelsize=9.5)
+    ax2.grid(axis="y", ls=":", alpha=0.45)
+    ax2.legend(fontsize=7.1, loc="upper center", ncol=3, frameon=True, framealpha=0.95,
+               columnspacing=0.9, handlelength=1.4, handletextpad=0.4)
+    ax2.spines["top"].set_visible(False)
+    ax2.spines["right"].set_visible(False)
+
+    fig.tight_layout(w_pad=2.0)
+    fig.savefig(os.path.join(FIG_DIR, "fig9_wm811k_real_shift.png"), dpi=300, bbox_inches="tight")
+    plt.close(fig)
+
+
 if __name__ == "__main__":
     fig1_scratch_dilution()
     fig2_polar_unroll()
@@ -416,4 +513,5 @@ if __name__ == "__main__":
     fig6_aci_drift()
     fig7_ood_34class()
     fig8_error_taxonomy()
-    print("All 8 audited figures written to", FIG_DIR)
+    fig9_wm811k_real_shift()
+    print("All 9 audited figures written to", FIG_DIR)

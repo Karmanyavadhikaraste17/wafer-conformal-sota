@@ -30,3 +30,84 @@ yt = d["y_test"]
 for tag, k in [("tau=1.0", "p_test_tau1"), ("tau=0.5", "p_test_tau05")]:
     err = int(np.sum(np.argmax(d[k], axis=1) != yt))
     print(f"\nVerified {tag} errors on 7,603 test wafers: {err} ({(1 - err/len(yt))*100:.3f}%)")
+
+# ---------------------------------------------------------------------------
+# Upgrade #3: Multi-seed DPCANet-v3-RCLF (seeds 101, 202, 303)
+# ---------------------------------------------------------------------------
+ms_df = pd.read_csv(os.path.join(DIR, "multiseed_dpcanet_audit.csv"))
+ms_seeds = ms_df[ms_df["row_type"] == "seed"].copy()
+ms_mean = ms_df[(ms_df["row_type"] == "summary") & (ms_df["seed"] == "mean")].iloc[0]
+ms_sd = ms_df[(ms_df["row_type"] == "summary") & (ms_df["seed"] == "sample_sd")].iloc[0]
+assert list(ms_seeds["seed"].astype(int)) == [101, 202, 303], "Unexpected multiseed list!"
+assert abs(float(ms_mean["d4_test_errors"]) - 87.33333333333333) < 1e-6
+assert abs(float(ms_sd["d4_test_errors"]) - 5.507570547286102) < 1e-6
+assert abs(float(ms_mean["op_raps_cov_pct"]) - 99.51334999342366) < 1e-6
+assert abs(float(ms_sd["op_raps_cov_pct"]) - 0.02278114964579174) < 1e-6
+print("\n=== UPGRADE #3: MULTI-SEED DPCANet-v3-RCLF (SEEDS 101, 202, 303) ===")
+print(ms_df[["row_type", "seed", "val_d4_errors", "d4_test_errors", "d4_test_acc_pct", "rand_raps_cov_pct", "op_raps_cov_pct", "op_raps_sing_pct", "op_raps_defer", "op_raps_miss", "op_raps_det_loss", "soft_matched_det_loss"]].to_string(index=False))
+print(
+    f"Verified 3-seed summary: D4 errors = {ms_mean['d4_test_errors']:.2f} +/- {ms_sd['d4_test_errors']:.2f} | "
+    f"Op-RAPS cov = {ms_mean['op_raps_cov_pct']:.3f} +/- {ms_sd['op_raps_cov_pct']:.3f}%"
+)
+
+# ---------------------------------------------------------------------------
+# Upgrade #1: Paired RDP-Net P2 + McNemar vs trial02 (tau=1.0)
+# ---------------------------------------------------------------------------
+rdp_df = pd.read_csv(os.path.join(DIR, "rdpnet_paired_audit.csv"))
+rdp_npz = np.load(os.path.join(DIR, "rdpnet_paired_predictions.npz"))
+assert np.array_equal(rdp_npz["y_val"], d["y_val"]), "RDPNet y_val mismatch vs trial02!"
+assert np.array_equal(rdp_npz["y_test"], yt), "RDPNet y_test mismatch vs trial02!"
+
+t02_ok = np.argmax(d["p_test_tau1"], axis=1) == yt
+rdp05_ok = rdp_npz["pred_thresh05_test"] == yt
+rdp38_ok = rdp_npz["pred_valid38_test"] == yt
+assert np.array_equal(rdp05_ok, rdp_npz["correct_thresh05_test"])
+assert np.array_equal(rdp38_ok, rdp_npz["correct_valid38_test"])
+
+b05 = int(np.sum(rdp05_ok & (~t02_ok)))
+c05 = int(np.sum((~rdp05_ok) & t02_ok))
+b38 = int(np.sum(rdp38_ok & (~t02_ok)))
+c38 = int(np.sum((~rdp38_ok) & t02_ok))
+err05 = int(np.sum(~rdp05_ok))
+err38 = int(np.sum(~rdp38_ok))
+c0_cnt = int(np.sum(rdp_npz["pred_thresh05_test"] == -1))
+assert (err05, c0_cnt, b05, c05) == (210, 38, 22, 152), f"Unexpected >=0.5 McNemar: {(err05, c0_cnt, b05, c05)}"
+assert (err38, b38, c38) == (193, 22, 135), f"Unexpected valid-38 McNemar: {(err38, b38, c38)}"
+assert int(rdp_df.loc[0, "mcnemar_vs_t02_b_rdp_only_ok"]) == b05 and int(rdp_df.loc[0, "mcnemar_vs_t02_c_t02_only_ok"]) == c05
+assert int(rdp_df.loc[1, "mcnemar_vs_t02_b_rdp_only_ok"]) == b38 and int(rdp_df.loc[1, "mcnemar_vs_t02_c_t02_only_ok"]) == c38
+print("\n=== UPGRADE #1: PAIRED RDPNET-P2 AUDIT & MCNEMAR ===")
+print(rdp_df[["model", "params", "test_errors", "test_micro_acc_pct", "test_macro_acc_pct", "test_c0_impossible", "op_raps_cov_pct", "op_raps_sing_pct", "op_raps_defer", "op_raps_det_loss", "mcnemar_vs_t02_b_rdp_only_ok", "mcnemar_vs_t02_c_t02_only_ok", "mcnemar_vs_t02_exact_p"]].to_string(index=False))
+print(f"Verified paired McNemar vs trial02 (80 err): >=0.5 (b={b05}, c={c05}, err={err05}, C0={c0_cnt}); constrained-38 (b={b38}, c={c38}, err={err38})")
+
+# ---------------------------------------------------------------------------
+# Upgrade #2: Cost-aware conformal threshold audit (val CV -> test)
+# ---------------------------------------------------------------------------
+cost_df = pd.read_csv(os.path.join(DIR, "cost_aware_threshold_audit.csv"))
+pol_df = cost_df[cost_df["section"] == "policy_comparison"].copy()
+r_star_1 = pol_df[(pol_df["tau"] == 1.0) & (pol_df["policy"] == "RAPS_CostOpt_CV_alpha_star")].iloc[0]
+r_star_05 = pol_df[(pol_df["tau"] == 0.5) & (pol_df["policy"] == "RAPS_CostOpt_CV_alpha_star")].iloc[0]
+assert abs(float(r_star_1["alpha"]) - 0.005) < 1e-9 and int(r_star_1["test_defer"]) == 1076
+assert abs(float(r_star_05["alpha"]) - 0.003) < 1e-9 and int(r_star_05["test_defer"]) == 296
+assert abs(float(r_star_05["gap_vs_matched_softmax_det"]) - 200.0) < 1e-6
+print("\n=== UPGRADE #2: COST-AWARE THRESHOLD AUDIT (POLICY COMPARISON) ===")
+print(pol_df[["tau", "policy", "alpha", "test_defer", "test_miss", "test_flat_loss", "test_det_loss", "savings_vs_raps01_det", "gap_vs_matched_softmax_det"]].to_string(index=False))
+
+# ---------------------------------------------------------------------------
+# Upgrade #4: Synthetic rolling/periodic recalibration baseline vs Online ACI
+# ---------------------------------------------------------------------------
+aci_df = pd.read_csv(os.path.join(DIR, "aci_recalibration_baseline.csv"))
+aci_5m = aci_df[aci_df["eval_type"] == "5seed_mean"].copy()
+assert set(aci_5m["scenario"]) == {"primary", "thermal", "maintenance"}
+assert set(aci_5m["method"]) == {"Static_Split", "Rolling_Recal_k1", "Periodic_Recal_k50", "Periodic_Recal_k250", "Online_ACI"}
+print("\n=== UPGRADE #4: SYNTHETIC RECALIBRATION BASELINE VS ONLINE ACI (5-SEED MEAN) ===")
+print(aci_5m[["scenario", "method", "phase1_cov_pct", "phase2_onset500_cov_pct", "phase2_cov_pct", "phase3_cov_pct", "overall_cov_pct", "phase2_size"]].to_string(index=False))
+
+# ---------------------------------------------------------------------------
+# Upgrade #5: Real WM-811K chronological lot-wise shift audit
+# ---------------------------------------------------------------------------
+wm_df = pd.read_csv(os.path.join(DIR, "wm811k_real_lot_shift_audit.csv"))
+wm_5m = wm_df[wm_df["eval_type"] == "5seed_mean"].copy()
+assert len(wm_5m) == 16, f"Expected 16 5-seed mean rows in wm811k audit, got {len(wm_5m)}"
+print("\n=== UPGRADE #5: REAL WM-811K LOT-WISE SHIFT AUDIT (5-SEED MEAN) ===")
+print(wm_5m[["stream", "classifier", "method", "stream_acc_pct", "overall_cov_pct", "min_500w_cov_pct", "worst_decile_cov_pct", "worst_25lot_block_cov_pct", "per_lot_all_std_pct", "mean_set_size"]].to_string(index=False))
+print("\nALL AUDIT VERIFICATIONS PASSED.")
