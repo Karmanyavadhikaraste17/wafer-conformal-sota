@@ -7,6 +7,7 @@ error taxonomy, and Wilson confidence intervals directly from
 trial02_audited_predictions.npz and the audited CSVs.
 """
 
+import math
 import os
 import numpy as np
 import pandas as pd
@@ -30,6 +31,45 @@ yt = d["y_test"]
 for tag, k in [("tau=1.0", "p_test_tau1"), ("tau=0.5", "p_test_tau05")]:
     err = int(np.sum(np.argmax(d[k], axis=1) != yt))
     print(f"\nVerified {tag} errors on 7,603 test wafers: {err} ({(1 - err/len(yt))*100:.3f}%)")
+
+# Combined calibration + test variance check for Randomized RAPS (alpha=0.01, tau=1.0)
+raps_df = pd.read_csv(os.path.join(DIR, "trial02_raps_variants.csv"))
+r_rand = raps_df[
+    (raps_df["model"] == "DPCANet-v3-RCLF (tau=1.0)")
+    & (raps_df["allow_empty"] == True)
+    & (np.isclose(raps_df["alpha"], 0.01))
+].iloc[0]
+n_cal = len(d["y_val"])
+n_test = len(yt)
+alpha_r = 0.01
+cov_count = int(r_rand["cov_count"])
+cov_hat = cov_count / n_test
+k_cal = math.ceil((n_cal + 1) * (1.0 - alpha_r))
+a_beta, b_beta = k_cal, n_cal + 1 - k_cal
+var_u = (a_beta * b_beta) / ((a_beta + b_beta) ** 2 * (a_beta + b_beta + 1))
+e_u_1mu = (a_beta * b_beta) / ((a_beta + b_beta) * (a_beta + b_beta + 1))
+sigma_comb_exact = math.sqrt(var_u + e_u_1mu / n_test)
+sigma_comb_asymp = math.sqrt(alpha_r * (1.0 - alpha_r) * (1.0 / n_cal + 1.0 / n_test))
+sigma_binom = math.sqrt(alpha_r * (1.0 - alpha_r) / n_test)
+z_binom = (cov_hat - (1.0 - alpha_r)) / sigma_binom
+z_comb_asymp = (cov_hat - (1.0 - alpha_r)) / sigma_comb_asymp
+z_exact_beta_binom = (cov_hat - (1.0 - alpha_r)) / sigma_comb_exact
+assert (n_cal, n_test, cov_count, a_beta, b_beta) == (3042, 7603, 7515, 3013, 30)
+assert round(sigma_comb_exact * 100.0, 3) == 0.212
+assert round(sigma_comb_asymp * 100.0, 3) == 0.213
+assert f"{z_binom:.2f}" == "-1.38"
+assert f"{z_comb_asymp:.2f}" == "-0.74"
+assert f"{z_exact_beta_binom:.2f}" == "-0.74"
+print("\n=== COMBINED CALIBRATION + TEST VARIANCE (RAND RAPS, alpha=0.01, tau=1.0) ===")
+print(
+    f"n_cal={n_cal}, n_test={n_test}, cov={cov_count}/{n_test} ({cov_hat*100:.3f}%), "
+    f"U~Beta({a_beta},{b_beta}), sigma_comb_exact={sigma_comb_exact*100:.3f}%, "
+    f"sigma_comb_asymp={sigma_comb_asymp*100:.3f}%"
+)
+print(
+    f"z_binom = {z_binom:.2f}σ | z_comb_asymp = {z_comb_asymp:.2f}σ | "
+    f"z_exact_beta_binom = {z_exact_beta_binom:.2f}σ"
+)
 
 # ---------------------------------------------------------------------------
 # Upgrade #3: Multi-seed DPCANet-v3-RCLF (seeds 101, 202, 303)
