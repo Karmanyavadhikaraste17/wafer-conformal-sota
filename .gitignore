@@ -17,6 +17,7 @@ __pycache__/
 *.hdf5
 conformal_wafer/data/*.npz
 dapnet_cal_test_eval.npz
+!conformal_wafer/results/option_b_audit/trial02_audited_predictions.npz
 
 # Presentations and intermediate PPTX copies (keep repo code-focused)
 *.pptx

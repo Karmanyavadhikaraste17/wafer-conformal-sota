@@ -1,0 +1,337 @@
+\documentclass[journal]{IEEEtran}
+\usepackage{amsmath,amssymb,amsthm,booktabs,graphicx,cite,url,hyperref}
+\usepackage[T1]{fontenc}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}{Proposition}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{corollary}{Corollary}
+
+\begin{document}
+
+\title{DualCoord-Wafer: Distribution-Free Conformal Triage and Polar Novelty Detection for Mixed-Type Wafer Defect Classification}
+
+\author{Manav~Sharma, Prachi~Gupta, and~Bhumi~Agarwal%
+\thanks{M. Sharma, P. Gupta, and B. Agarwal are with the School of Electronics Engineering (SENSE), Vellore Institute of Technology (VIT), Vellore 632014, Tamil Nadu, India (corresponding author e-mail: \texttt{manav.sharma2024@vitstudent.ac.in}).}}
+
+\markboth{IEEE Transactions on Semiconductor Manufacturing,~Vol.~XX, No.~X, 2026}%
+{Sharma \MakeLowercase{\textit{et al.}}: DualCoord-Wafer: Conformal Triage and Polar Novelty Detection}
+
+\maketitle
+
+\begin{abstract}
+Point classifiers for mixed-type wafer-map defects have saturated near 99\% accuracy on MixedWM38, yet they return one label per wafer, provide no finite-sample risk guarantee, and cannot abstain on unseen defect compositions. We present \textbf{DualCoord-Wafer}, an audited pipeline pairing a single 0.788 M-parameter multi-scale coordinate-attention classifier (\texttt{DPCANet-v3-RCLF}) wrapped in split-conformal regularized adaptive prediction sets (RAPS) with an equal-area polar compositional novelty detector (\texttt{CP-Net}) for open-set mixtures. On the 7,603-wafer held-out split under un-tuned dihedral ($D_4$) averaging ($\tau = 1.0$, selected on validation), the classifier makes \textbf{80 errors (98.948\%)}; this does not differ significantly from published RDP-Net (66 errors, 99.132\%, $p = 0.244$), so we claim compact calibrated decision support rather than an accuracy record. At $\alpha = 0.01$ ($n_{\mathrm{cal}} = 3{,}042$), randomized RAPS covers 98.843\%, and operational non-empty RAPS covers \textbf{99.474\%}, auto-dispatching \textbf{92.12\%} of wafers as singletons at \textbf{99.429\%} precision and routing 599 (7.88\%) to review. Under synthetic chamber drift ($\alpha = 0.10$), adaptive conformal inference restores coverage from 81.77\% to 89.93\% (90.00\% overall) without retraining, but inflates mean set size from 0.92 to \textbf{19.32} classes. On a leave-class-out 34-class protocol ($n_{\mathrm{cal}} = 6{,}803$), \texttt{CP-Net}'s novelty score rejects 55.1–76.5\% of unseen four-defect mixtures at 0.93–5.12\% false rejection (AUROC 0.9658 vs.\ 0.7953 for same-backbone softmax). Under a scenario cost ledger, triage saves \$286,850 (40.02\%) versus unreviewed argmax, yet matched-volume max-softmax deferral yields lower ledger loss on all eight audited configurations; conformal triage is therefore justified by its coverage statement, candidate shortlists, and drift tracking. Code and per-wafer audit logs are available~\cite{sharma2026repo}.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Wafer map, mixed-type defects, conformal prediction, adaptive conformal inference, selective classification, semiconductor manufacturing.
+\end{IEEEkeywords}
+
+\section{Introduction}
+\IEEEPARstart{W}{afer-map} defect patterns are a primary signal for root-cause analysis in semiconductor fabrication, and the MixedWM38 benchmark~\cite{wang2020deformable}, built from single-label WM-811K maps~\cite{wu2015wafer}, has become the standard testbed for mixed-type patterns. Recent networks reach 98.5--99.1\% top-1 accuracy~\cite{liu2025rdpnet,he2025dapnet}. At that level the practical question shifts from ``how many more wafers can be labelled correctly'' to ``which labels can be trusted without human review.'' A forced argmax label carries no finite-sample coverage statement, cannot express that two compound patterns are confusable, cannot decline a defect composition absent from the training vocabulary, and silently degrades under process drift.
+
+We address these four gaps in one audited pipeline. Our contributions are:
+\begin{enumerate}
+\item A physical account of two Cartesian failure modes with a closed-form measure of pooling dilution (Section~\ref{sec:physics}) and an audited per-orientation $D_4$ evaluation of a single 0.788 M-parameter checkpoint (\texttt{DPCANet-v3-RCLF}), cleanly separating validation-selected deterministic $D_4$ averaging ($\tau = 1.0$, 80 errors) from post-hoc temperature sharpening ($\tau = 0.5$, 78 errors) and the non-deployable 8-view oracle bound (60 errors).
+\item A split-conformal RAPS triage layer on that same 0.788 M model (Section~\ref{sec:conformal}), cleanly distinguishing the randomized variant governed by Theorem~1's upper and lower bounds from the operational non-empty variant governed only by the lower bound, together with Proposition~1 linking set errors to argmax errors.
+\item An evaluation of adaptive conformal inference (ACI)~\cite{gibbs2021aci} across three synthetic drift scenarios, five random seeds, and 15 $(W,\gamma)$ settings, explicitly documenting the severe set-size inflation (19.3--24.9 classes) incurred during drift.
+\item An audited open-set compositional novelty detector (\texttt{CP-Net} $S_{\mathrm{lib}}$) over equal-area polar coordinates on a strict 34-class leave-class-out protocol ($n_{\mathrm{cal}} = 6{,}803$), benchmarked directly against softmax, MSP, and energy baselines computed on the \emph{same} \texttt{CP-Net} logits, alongside its closed-set ID accuracy and conditional separation bound (Theorem~2).
+\item A transparent scenario cost ledger (Section~\ref{sec:econ}) benchmarking RAPS directly against matched-volume max-softmax deferral across all eight evaluated backbones and ensembles, clarifying when capacity constraints versus raw cost govern model choice.
+\end{enumerate}
+
+Because naive max-softmax deferral yields lower raw ledger loss than conformal triage at matched review volume on stationary test splits (Table~\ref{tab:triage_all}), the operational case for conformal triage rests on its finite-sample coverage guarantee, multi-class reviewer shortlists, and online drift tracking rather than standalone dollar savings.
+
+\section{Related Work}
+\subsection{Mixed-type wafer recognition}
+Wang \textit{et al.}~\cite{wang2020deformable} introduced MixedWM38 with a deformable-convolution classifier. RDP-Net~\cite{liu2025rdpnet} couples a dynamic-perception module with an asymmetric multi-label loss~\cite{ridnik2021asl} and reports 99.13\% accuracy (66 errors on a 20\% split). DAP-Net~\cite{he2025dapnet} uses multi-scale depthwise blocks with improved coordinate attention~\cite{hou2021coordinate} (875,814 parameters) and reports 98.60\% on a 7:3 split of a rotation-balanced set; we re-implement it on our stratified split and obtain 98.54\% (111 errors). Both output uncalibrated hard decisions.
+
+\subsection{Conformal prediction and wafer inspection}
+Split conformal prediction~\cite{vovk2005algorithmic,lei2018distribution} converts any classifier into prediction sets with finite-sample marginal coverage. APS~\cite{romano2020aps} and RAPS~\cite{angelopoulos2021raps} adapt set size to difficulty; \cite{angelopoulos2023gentle} provides a tutorial. ACI~\cite{gibbs2021aci,gibbs2024conformal} adapts the miscoverage level online under distribution shift, and conformal outlier p-values~\cite{bates2023conformal} control the false-rejection rate of a novelty score. Closest to our wafer-map setting, Dekhovich \textit{et al.}~\cite{dekhovich2026ufld} recently proposed Uncertainty-aware Feedback Loop Diagnosis (UFLD) on MixedWM38, pairing reinforcement learning with conformal prediction as a stopping criterion for sequential patch-by-patch wafer acquisition ($\approx 40\%$ scan reduction at 98.4\% accuracy). Unlike UFLD, which optimizes partial-scan acquisition on stationary distributions, DualCoord-Wafer operates on full $52\times 52$ maps for post-hoc three-tier dispatch, online drift adaptation via ACI, compositional OOD rejection, and matched-volume cost auditing.
+
+\subsection{Industrial inspection patents}
+Three patents describe defect classification in review tools: context-based inspection with an unsupervised classifier feeding a supervised one~\cite{kla922619}, classification from CAD-derived context attributes~\cite{amat858658}, and progressive self-learning review against a defect database~\cite{tsmc162071}. From their abstracts, none specifies calibrated set-valued outputs with a finite-sample guarantee; we make no stronger claim.
+
+\subsection{Gap}
+To our knowledge from the sources above, no prior MixedWM38 study integrates a compact audited classifier with randomized vs.\ non-empty RAPS triage, ACI drift tracking (including set-size cost), same-backbone compositional polar OOD benchmarking, and a direct matched-volume max-softmax cost comparison.
+
+\begin{table}[t]
+\centering
+\caption{MixedWM38 Composition by Mixture Depth}
+\label{tab:dataset}
+\begin{tabular}{lrrr}
+\toprule
+Depth (primitives) & Classes & Total wafers & Test wafers \\
+\midrule
+0 (Normal) & 1 & 1,000 & 200 \\
+1 (Single) & 8 & 7,015 & 1,403 \\
+2 (Double) & 13 & 13,000 & 2,600 \\
+3 (Triple) & 12 & 13,000 & 2,600 \\
+4 (Quad)   & 4 & 4,000 & 800 \\
+\midrule
+Total & 38 & 38,015 & 7,603 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Dataset and Evaluation Protocols}
+MixedWM38 contains 38,015 maps on a $52\times 52$ die grid in 38 classes: 1 normal, 8 single-primitive, 13 two-, 12 three-, and 4 four-primitive mixtures (Table~\ref{tab:dataset}). The eight primitives are Center (C), Donut (D), Edge-Loc (EL), Edge-Ring (ER), Loc (L), Near-Full (NF, 149 maps), Scratch (S), and Random (R, 866 maps). Three strictly isolated stratified protocols are used:
+\begin{itemize}
+\item \emph{P1 (Baseline \& Mondrian suite, 54/6/20/20\%):} 20,528 train, 2,281 val, $N_{\mathrm{cal}} = 7{,}603$, $N_{\mathrm{test}} = 7{,}603$. Used for re-implemented DAP-Net and P1 Mondrian checks.
+\item \emph{P2 (Primary unified suite, 72/8/20\%):} 27,370 train, $N_{\mathrm{cal}} = 3{,}042$ validation/calibration, $N_{\mathrm{test}} = 7{,}603$ held-out test ($27{,}370 + 3{,}042 + 7{,}603 = 38{,}015$). Used for our primary 0.788 M \texttt{DPCANet-v3-RCLF} model, all Table~\ref{tab:triage_all} backbones, RAPS, ACI drift, and error taxonomy.
+\item \emph{P3 (34-class open-set OOD suite):} C35--C38 (4,000 Depth-4 maps) are excluded from training, validation, and calibration. The 34,015 in-distribution (ID) maps (C1--C34) follow P1's 54/6/20/20\% split: 18,368 train, 2,041 val, $N_{\mathrm{cal}} = 6{,}803$ ID calibration, and 6,803 ID test wafers, paired with $N_{\mathrm{ood}} = 800$ unseen Depth-4 test wafers (200 per class).
+\end{itemize}
+\emph{Comparability caveat.} Equal-sized 20\% splits are not guaranteed to match the exact wafer indices of published RDP-Net~\cite{liu2025rdpnet}; comparisons with its 66-error count are indicative rather than paired.
+
+\section{Physical Failure Analysis}\label{sec:physics}
+\subsection{Scratch dilution under spatial pooling}
+Let a defect be a one-die-wide line of unit amplitude under $k\times k$ average pooling. An isolated defective die retains $1/k^2$ peak amplitude ($11.1\%$ for $k=3$, $4.0\%$ for $k=5$), whereas a scratch longer than $k$ dies retains $1/k$ ($33.3\%$ for $k=3$, $20.0\%$ for $k=5$; Fig.~\ref{fig:scratch}). Pooling therefore lowers signal-to-noise ratio for faint secondary scratches. This is consistent with, but not a proof of, our error taxonomy in which 16 of 53 omissions miss a Scratch component (Section~\ref{sec:taxonomy}); we run no ablation that isolates pooling.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figs/fig1_scratch_dilution.png}
+\caption{Peak-amplitude retention under $k\times k$ mean pooling: a one-die-wide line retains $1/k$ of its peak and an isolated die retains $1/k^2$.}
+\label{fig:scratch}
+\end{figure}
+
+\subsection{Circular boundary aliasing}
+A circular edge $x^2 + y^2 = R^2$ rasterized on a $52\times 52$ square grid exhibits stair-steps whose local orientation varies with azimuth, causing thin Edge-Ring segments and short Edge-Loc arcs to share local patches. In equal-area polar coordinates $(r,\phi)$, an Edge-Ring becomes a horizontal band and rotations become azimuthal translations (Fig.~\ref{fig:polar}). Edge-Ring is never an omitted primitive in our error taxonomy, so the audited data give no evidence that boundary aliasing limits closed-world accuracy on MixedWM38; we present it as motivation for the polar \texttt{CP-Net} module.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figs/fig2_polar_unroll.png}
+\caption{Real MixedWM38 Edge-Ring wafer in Cartesian $52\times 52$ coordinates versus equal-area $32\times 128$ polar unrolling.}
+\label{fig:polar}
+\end{figure}
+
+\section{Model Architecture}\label{sec:arch}
+Fig.~\ref{fig:arch} illustrates the two audited components. Inputs are three-channel one-hot masks (exterior, normal die, defective die).
+
+\subsection{Closed-world Cartesian model (\texttt{DPCANet-v3-RCLF}, 0.788 M params)}
+Our unified closed-world classifier is a Cartesian multi-scale dynamic network (\texttt{DPCANet-v3}: two-conv stem, $1\times 1$ expansion, depthwise $3\times 3/5\times 5/7\times 7$ kernels with softmax kernel attention, and edge-preserving coordinate attention using mean-plus-max pooling) augmented with a linear 8-primitive compositional head (\texttt{RCLF}) projected through the $38\times 8$ class-definition matrix $V$ with a learned scalar gate $\sigma(g)\in(0,1)$:
+\begin{equation}
+\mathbf{z}(x) = \mathbf{z}_{\mathrm{base}}(x) + \sigma(g)\, V\,\mathbf{l}_{\mathrm{prim}}(x).
+\end{equation}
+The audited checkpoint has exactly 787,579 parameters (0.788 M). At test time, probabilities are averaged deterministically across the eight dihedral transforms $g \in D_4$ at temperature $\tau$:
+\begin{equation}
+\bar{p}_\tau(y \mid x) = \frac{1}{8} \sum_{g \in D_4} \mathrm{softmax}\!\left(\frac{\mathbf{z}(g\cdot x)}{\tau}\right)_y.
+\end{equation}
+Sweep checks on the 3,042 validation wafers ($\tau \in [0.25, 2.0]$) show minimum validation error at $\tau = 1.0$ ($19/3{,}042 = 99.375\%$, versus $20/3{,}042$ at $\tau \in \{0.6, 0.75\}$ and $21/3{,}042$ at $\tau \le 0.5$). We therefore use un-tuned $\tau = 1.0$ as our primary operating point and report $\tau = 0.5$ solely as a post-hoc temperature sensitivity row. Defect morphology is $D_4$-invariant even though the physical wafer notch fixes the global frame.
+
+\subsection{Open-set polar compositional detector (\texttt{CP-Net})}
+For 34-class open-set novelty detection (Section~\ref{sec:novelty}), \texttt{CP-Net} resamples the $52\times 52$ map by bilinear interpolation onto an equal-area polar grid $r_i = \sqrt{(i+\tfrac{1}{2})/S}$, $\phi_j = 2\pi j/P$ ($S=32$, $P=128$), applies convolutions with circular padding in $\phi$ and replicate padding in $r$, and outputs 8 primitive logits $l_k(x)$ alongside 34 known-class logits.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figs/fig3_architecture.png}
+\caption{DualCoord-Wafer pipeline: closed-world Cartesian \texttt{DPCANet-v3-RCLF} (0.788 M) with $D_4$ averaging ($\tau = 1.0$) and RAPS/ACI triage (top), paired with the equal-area polar \texttt{CP-Net} compositional OOD module (bottom).}
+\label{fig:arch}
+\end{figure}
+
+\section{Conformal Triage and Online Adaptation}\label{sec:conformal}
+\subsection{RAPS and theorem scope}
+Sort probabilities $\pi_{(1)} \ge \dots \ge \pi_{(K)}$. For label $y$ of rank $r(y)$ and $u \sim U(0,1)$, the randomized RAPS score~\cite{angelopoulos2021raps} ($\lambda = 0.01$, $k_{\mathrm{reg}} = 1$) is
+\begin{equation}\label{eq:raps}
+s(x, y, u) = \sum_{j < r(y)} \pi_{(j)} + u\,\pi_{(r(y))} + \lambda \max\{r(y) - k_{\mathrm{reg}},\, 0\}.
+\end{equation}
+With $\hat{q}$ equal to the $\lceil (n+1)(1-\alpha)\rceil$-th smallest calibration score, $C_\alpha(x) = \{y : s(x, y, u) \le \hat{q}\}$.
+
+\begin{theorem}[Marginal coverage~\cite{vovk2005algorithmic,angelopoulos2021raps}]\label{thm:cov}
+If calibration and test pairs are exchangeable and randomized scores~\eqref{eq:raps} have no ties, then
+\[
+1 - \alpha \le \mathbb{P}(Y \in C_\alpha(X)) \le 1 - \alpha + \frac{1}{n+1}.
+\]
+\end{theorem}
+\begin{proof}
+Exchangeability makes the test score rank uniform on $\{1,\dots,n+1\}$, so $\mathrm{rank}\le\lceil(n+1)(1-\alpha)\rceil$ occurs with probability $\lceil(n+1)(1-\alpha)\rceil/(n+1) \in [1-\alpha,\, 1-\alpha + \frac{1}{n+1})$.
+\end{proof}
+
+\noindent\textbf{Scope of the upper bound.} For $n=3{,}042$ at $\alpha = 0.01$, Theorem~1 bounds expected coverage in $[99.00\%, 99.033\%]$. Crucially, this upper bound applies \emph{only} to the randomized variant allowing empty sets (\texttt{allow\_empty=True}). In operational non-empty RAPS (\texttt{allow\_empty=False}, which always retains $\arg\max_y \pi_y$), coverage is floored by classifier accuracy and the upper bound does not hold; we report both variants separately.
+
+\begin{proposition}[Set errors are point errors]
+If every non-empty set contains the argmax class, non-coverage implies an argmax error: $E_{\mathrm{noncov}} \subseteq E_{\mathrm{det}}$.
+\end{proposition}
+\begin{proof}
+If the argmax is correct, the true label lies in the set.
+\end{proof}
+
+\subsection{Three-tier dispatch and ACI}
+Set cardinality selects the action: $|C|=1$ auto-dispatches; $|C|\ge 2$ routes to human SEM/FA review with candidate labels; $|C|=0$ quarantines the wafer. Because the operational non-empty variant never returns an empty set, quarantine is reachable only through the randomized variant or through the separate \texttt{CP-Net} novelty score; the two models are not fused into one network. Under stream shift, ACI~\cite{gibbs2021aci} updates $\alpha_{t+1} = \alpha_t + \gamma(\alpha - \mathrm{err}_t)$ with $\mathrm{err}_t = \mathbf{1}\{Y_t \notin C_t(X_t)\}$. For the unclipped recursion, $|\tfrac{1}{T}\sum_t \mathrm{err}_t - \alpha| \le (\max\{\alpha_1, 1-\alpha_1\} + \gamma)/(\gamma T) = 0.605\%$ ($\alpha_1=0.10, \gamma=0.02, T=7{,}603$). Our implementation clips $\alpha_t \in [0.002, 0.50]$ and takes quantiles over a $W=500$ FIFO buffer, so deterministic bounds do not formally apply and tracking is empirical; timely inline feedback $\mathrm{err}_t$ is required.
+
+\section{Compositional Novelty Score}\label{sec:novelty}
+Let $z\in\{0,1\}^8$ indicate primitives and let \texttt{CP-Net}'s primitive head produce logits $l_k(x)$, inducing $q_\theta(z\mid x)=\prod_k \sigma(l_k)^{z_k}(1-\sigma(l_k))^{1-z_k}$. Let $\mathcal{V}\subset\{0,1\}^8$ be the 38 class-definition vectors of MixedWM38. The known vocabulary is $\mathcal{V}_{\mathrm{known}}=\{z\in\mathcal{V}:\|z\|_1\le 3\}$ ($|\mathcal{V}_{\mathrm{known}}|=34$), and
+\begin{equation}
+S_{\mathrm{lib}}(x) = -\log \sum_{z \in \mathcal{V}_{\mathrm{known}}} q_\theta(z \mid x),
+\end{equation}
+flagging $x$ if $S_{\mathrm{lib}}(x) > \hat{q}_{\mathrm{lib}}$, calibrated on ID wafers so expected ID false rejection is at most $\alpha$~\cite{bates2023conformal,xu2018semantic,lampert2014attribute}.
+
+\begin{definition}
+A primitive head has margin $\tau$ on $x$ if $l_k(x)\ge \tau$ for every active primitive $k$.
+\end{definition}
+\begin{theorem}[Separation bound]
+If $x$ has $n\ge 4$ active primitives with margin $\tau$, then $S_{\mathrm{lib}}(x)\ge -\log(1 - \sigma(\tau)^n)$.
+\end{theorem}
+\begin{proof}
+All active primitives firing implies $\|Z\|_1 \ge n > 3$, so $Z \notin \mathcal{V}_{\mathrm{known}}$ and $\sum_{z\in\mathcal{V}_{\mathrm{known}}} q_\theta \le 1 - \prod_{k\in A}\sigma(l_k) \le 1 - \sigma(\tau)^n$.
+\end{proof}
+\begin{corollary}
+For $n=4$ and cutoff $\hat{q}_{\mathrm{lib}}$, any wafer whose four primitives exceed $\tau^* = \sigma^{-1}((1 - e^{-\hat{q}_{\mathrm{lib}}})^{1/4})$ is rejected ($\tau^* = -0.769$ at $\hat{q}_{\mathrm{lib}} = 0.0101$).
+\end{corollary}
+This bound is conditional on primitive recall and is exploratory. Because the cap of three primitives coincides with the held-out classes (all Depth-4), the vocabulary cut uses knowledge of the unseen set, so the empirical rejection rates are post-hoc; a flat softmax over known classes has $p(\mathcal{V}_{\mathrm{known}}\mid x)\equiv 1$ and cannot define this event.
+
+\begin{table}[t]
+\centering
+\caption{Errors on the 7,603-Wafer Test Split (All Audited)}
+\label{tab:classification}
+\setlength{\tabcolsep}{3.5pt}
+\scriptsize
+\begin{tabular}{lrrrr}
+\toprule
+Model & Params & Errors & Acc.\ (\%) & 95\% Wilson \\
+\midrule
+\texttt{v3-RCLF}, $D_4$ ($\tau{=}1.0$, primary) & 0.788 M & 80 & 98.948 & 98.69--99.15 \\
+\texttt{v3-RCLF}, $D_4$ ($\tau{=}0.5$, sens.) & 0.788 M & 78 & 98.974 & 98.72--99.18 \\
+\texttt{v3-RCLF}, single views & 0.788 M & 90--106 & 98.61--98.82 & --- \\
+Hier.\ stack (rescoring) & 2.21 M+ & 84 & 98.895 & 98.63--99.11 \\
+Dual-ensemble $D_4$ & 1.41 M & 85 & 98.882 & 98.62--99.09 \\
+Tri-ensemble $D_4$ & 2.21 M & 86 & 98.869 & 98.61--99.08 \\
+\texttt{DPCANet-v2}, $D_4$ & 0.688 M & 87 & 98.856 & 98.59--99.07 \\
+\texttt{DPCANet-v3}, $D_4$ & 0.797 M & 89 & 98.829 & 98.56--99.05 \\
+\texttt{HFEdgeDPCANet}, $D_4$ & 0.721 M & 94 & 98.764 & 98.49--98.99 \\
+DAP-Net re-impl. & 0.885 M & 111 & 98.540 & 98.24--98.79 \\
+\midrule
+RDP-Net (published~\cite{liu2025rdpnet}) & see text & 66 & 99.132 & 98.90--99.32 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Experiments}
+\subsection{Classification and per-orientation $D_4$ breakdown}
+Table~\ref{tab:classification} and Fig.~\ref{fig:d4_cost}(a) give audited error counts on 7,603 test wafers. Across the eight individual dihedral transforms of \texttt{DPCANet-v3-RCLF} (0.788 M parameters), test errors are $[101,\, 90,\, 95,\, 90,\, 101,\, 106,\, 95,\, 99]$ (mean 97.1, 98.606--98.816\%). Deterministic $D_4$ probability averaging ($\tau = 1.0$, validation-selected) reduces errors to \textbf{80 (98.948\%)}, while post-hoc sharpening at $\tau = 0.5$ gives 78 (98.974\%). For reference, 60 wafers are misclassified by all eight individual views; this is a \emph{non-deployable oracle bound} (an oracle that always picks the best view), not the error of deterministic $D_4$ inference. Against RDP-Net's published 66 errors, 80 errors does not differ significantly under a two-proportion test ($z = 1.16$, $p = 0.244$; $z = 1.00, p = 0.315$ at $\tau = 0.5$); a paired test requires RDP-Net's per-wafer predictions. Parameter comparisons depend on RDP-Net's configuration (reported at 1.12 M--3.12 M in the literature). We therefore claim compact competitive accuracy (under 0.8 M parameters), not a record.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\linewidth]{figs/fig4_d4_and_cost.png}
+\caption{(a) Audited per-orientation $D_4$ error breakdown for the 0.788 M \texttt{DPCANet-v3-RCLF} model, showing deterministic $D_4$ averages (80 at $\tau=1.0$ primary, 78 at $\tau=0.5$) alongside the non-deployable 8-view oracle (60) and published RDP-Net (66). (b) Total scenario loss vs.\ review volume across Table~\ref{tab:triage_all}: matched-volume max-softmax deferral yields lower raw loss than RAPS on every backbone.}
+\label{fig:d4_cost}
+\end{figure*}
+
+\begin{table*}[t]
+\centering
+\caption{Conformal Non-Empty RAPS ($\alpha = 0.01$, P2, $N=7{,}603$) vs.\ Matched-Volume Max-Softmax Deferral}
+\label{tab:triage_all}
+\setlength{\tabcolsep}{4.5pt}
+\scriptsize
+\begin{tabular}{lrrrrrrrrr}
+\toprule
+Backbone & Params & Argmax Err & Cov.\ (\%) & Singl.\ (\%) & Defer & Miss & Prec.\ (\%) & RAPS loss (\$) & Softmax loss (\$) \\
+\midrule
+\texttt{HFEdgeDPCANet} ($D_4$) & 0.721 M & 94 & 99.619 & 81.93 & 1,374 & 29 & 99.567 & 358,700 & 258,700 \\
+Dual-ensemble ($D_4$) & 1.409 M & 85 & 99.540 & 90.98 & 686 & 35 & 99.508 & 384,300 & 264,300 \\
+Tri-ensemble ($D_4$) & 2.206 M & 86 & 99.500 & 93.21 & 516 & 38 & 99.464 & 405,800 & 315,800 \\
+\texttt{DPCANet-v2} ($D_4$) & 0.688 M & 87 & 99.461 & 95.90 & 312 & 41 & 99.438 & 425,600 & 415,600 \\
+\texttt{DPCANet-v3-RCLF} ($D_4$, $\tau{=}1.0$, primary) & 0.788 M & 80 & 99.474 & 92.12 & 599 & 40 & 99.429 & 429,950 & 369,950 \\
+\texttt{DPCANet-v3} ($D_4$) & 0.797 M & 89 & 99.395 & 96.20 & 289 & 46 & 99.371 & 474,450 & 404,450 \\
+Hier.\ stack (rescoring) & 2.206 M+ & 84 & 99.342 & 97.76 & 170 & 50 & 99.327 & 508,500 & 468,500 \\
+\texttt{DPCANet-v3-RCLF} ($D_4$, $\tau{=}0.5$, sens.) & 0.788 M & 78 & 99.290 & 97.78 & 169 & 54 & 99.274 & 548,450 & 538,450 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Conformal coverage, randomized vs.\ non-empty variants, and triage}
+Fig.~\ref{fig:raps_alpha} separates the two RAPS variants on the 0.788 M \texttt{DPCANet-v3-RCLF} model across $\alpha \in [0.005, 0.10]$:
+\begin{itemize}
+\item \emph{Randomized RAPS (\texttt{allow\_empty=True}, Theorem~1 applies):} At $\alpha = 0.01$ ($\tau = 1.0$), coverage is \textbf{98.843\%} (7,515/7,603; 88 misses, 48 empty sets; Wilson 95\% CI 98.58--99.06\%, within $-0.74\sigma$ of 99.00\% combining calibration and test variance). Across $\alpha \in \{0.005, 0.02, 0.05, 0.10\}$, empirical coverage tracks nominal closely (99.42\%, 98.25\%, 94.75\%, 90.11\%). Under post-hoc $\tau = 0.5$, $\alpha = 0.01$ drops to 98.685\% (7,503/7,603; 100 misses).
+\item \emph{Operational Non-Empty RAPS (\texttt{allow\_empty=False}, lower bound only):} At $\alpha = 0.01$ ($\tau = 1.0$), coverage is \textbf{99.474\%} (7,563/7,603; 40 misses, Wilson 99.28--99.61\%, exact one-sided binomial $p = 3.8\times 10^{-6}$), auto-dispatching \textbf{92.12\%} of wafers (7,004 singletons) at \textbf{99.429\%} precision while routing \textbf{599 wafers (7.88\%)} to review. Under $\tau = 0.5$, coverage is 99.290\% (7,549/7,603; 54 misses, $p = 0.0047$) with 169 deferrals (97.78\% singletons) at higher dollar loss (Table~\ref{tab:triage_all}).
+\end{itemize}
+All 40 misses of the primary $\tau = 1.0$ configuration are singleton errors (zero multi-set omissions). Per-wafer predictions are archived in~\cite{sharma2026repo}.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\linewidth]{figs/fig5_raps_variants.png}
+\caption{Randomized (Theorem~1 bounds apply) vs.\ operational non-empty RAPS on the 0.788 M \texttt{DPCANet-v3-RCLF} model across $\alpha$.}
+\label{fig:raps_alpha}
+\end{figure*}
+
+\subsection{Group-conditional coverage}\label{sec:mondrian}
+Marginal calibration can under-cover hard strata. Under P2 on \texttt{DPCANet-v3-RCLF} ($\tau = 1.0$, $\alpha = 0.10$), Depth-4 marginal coverage is 89.13\%, while Depth-4 Mondrian calibration ($n_{\mathrm{cal,4}} = 320$) gives 87.25\% (698/800; one-sided Beta-Binomial $p = 0.090$ accounting for calibration randomness) when empty sets are allowed, rising to 98.13\% (785/800) with non-empty sets. On the larger P1 DAP-Net calibration set ($n_{\mathrm{cal,4}} = 800$), Depth-4 marginal coverage is 89.38\% (715/800) and Depth-4 Mondrian randomized coverage is 87.63\% (701/800; Wilson 85.16--89.73\%), yielding $z = -2.24, p = 0.025$ under a two-sided normal $z$-test (exact two-sided binomial $p = 0.029$; exact one-sided binomial $p = 0.017$; one-sided Beta-Binomial with $n_{\mathrm{cal}} = 800$, which accounts for calibration randomness, $p = 0.065$). Against the five-depth Bonferroni threshold $0.10/5 = 0.02$, the two-sided tests and the Beta-Binomial test are non-significant, whereas the exact one-sided binomial test, which ignores calibration randomness, falls just below it; the evidence for Depth-4 under-coverage is therefore suggestive but not conclusive. Because randomized Depth-4 coverage exhibits finite-sample shortfall even under Mondrian calibration, we make no unconditional per-depth guarantee.
+
+\subsection{Drift adaptation}
+We stream the 7,603 test wafers of \texttt{DPCANet-v3-RCLF} ($\tau = 1.0$) through a clean phase ($t \le 2500$), a synthetic drift phase (3,000 wafers; 22\% cyclic rank shift plus Dirichlet flattening with mixing weight 0.25), and recovery (2,103 wafers) at $\alpha = 0.10$, $\gamma = 0.02$, $W = 500$ (Fig.~\ref{fig:aci}). Mean set sizes below one in the clean phase (0.92) show that empty sets are allowed in this experiment, i.e., it uses the randomized rather than the non-empty variant. Static conformal coverage falls to 81.77\% in the drift phase (86.49\% overall), whereas ACI holds \textbf{89.93\%} in drift (\textbf{90.00\%} overall). Over five stream seeds, ACI drift-phase coverage is $89.95 \pm 0.04\%$ versus $81.88 \pm 0.50\%$ static (sample s.d.). Across 15 $(W, \gamma)$ settings ($W\in\{250,500,1000\}$, $\gamma\in\{0.005,\dots,0.10\}$), overall ACI coverage stays within $[89.82, 90.02]\%$ for $\gamma \le 0.05$ and $[89.21, 89.41]\%$ at $\gamma = 0.10$. The operational price is severe set inflation: mean set size rises from 0.92 (clean) to \textbf{19.32} classes during drift (8.20 overall). Two further synthetic scenarios behave similarly: static 88.78\% vs.\ ACI 90.02\% overall under gradual thermal drift (mean drift size 10.43), and static 85.32\% vs.\ ACI 90.00\% overall under abrupt maintenance step (mean drift size 24.86). During severe drift, ACI preserves coverage by halting confident singletons and escalating wafers to multi-class review rather than maintaining narrow dispatch sets.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\linewidth]{figs/fig6_aci_drift.png}
+\caption{Phase-level coverage and set inflation under synthetic chamber drift (0.788 M model, $\tau = 1.0$, $\alpha = 0.10$). ACI restores 90\% coverage at the cost of 19.32-class sets.}
+\label{fig:aci}
+\end{figure*}
+
+\subsection{Unseen defect compositions}
+On the 34-class protocol P3 ($N_{\mathrm{cal}} = 6{,}803$, $N_{\mathrm{id}} = 6{,}803$, $N_{\mathrm{ood}} = 800$), we evaluate \texttt{CP-Net} (\texttt{cpnet\_best.pt}) alongside \texttt{DAPNet-34} (Table~\ref{tab:ood_same}, Fig.~\ref{fig:ood}). On the 6,803 closed-set ID test wafers, \texttt{CP-Net}'s 34-class head achieves \textbf{95.825\%} accuracy (6,519/6,803; 95.958\% on calibration), reflecting its compact polar-only representation compared with Cartesian \texttt{DAPNet-34}. Crucially, when all scores are computed on the \emph{exact same} \texttt{CP-Net} backbone ($N_{\mathrm{cal}} = 6{,}803$), $S_{\mathrm{lib}}$ achieves \textbf{AUROC 0.9658} (AUPR 0.8105), rejecting 441/800 (\textbf{55.13\%}) at 63/6,803 (0.93\%) FR ($\alpha = 0.01$), 612/800 (\textbf{76.50\%}) at 348/6,803 (5.12\%) FR ($\alpha = 0.05$), and 718/800 (89.75\%) at 708/6,803 (10.41\%) FR ($\alpha = 0.10$). By contrast, \texttt{CP-Net}'s own 34-class softmax baselines drop sharply on the same architecture: MSP rejects 12.88\%/29.75\% ($\alpha=0.01/0.05$, AUROC 0.7953), Energy rejects 9.25\%/26.50\% (AUROC 0.7746), and Softmax LAC rejects 0.00\%/17.25\%. Thus, the OOD gain stems from the compositional $S_{\mathrm{lib}}$ formulation rather than backbone differences. Against the stronger Cartesian \texttt{DAPNet-34} reference, conformal LAC calibrated on $N_{\mathrm{cal}} = 6{,}803$ ($\alpha = 0.05$, threshold $\max_y p < 0.9617$) rejects 521/800 (65.13\%; Wilson 61.76--68.35\%) at 293/6,803 (4.31\%) FR (AUROC 0.9168, AUPR 0.6607 at prevalence 10.52\%); MSP rejects 552/800 (69.00\%) at 5.04\% FR and Energy rejects 295/800 (36.88\%) at 5.12\% FR.
+
+\begin{table}[t]
+\centering
+\caption{Same-Backbone Open-Set OOD Comparison on P3 ($N_{\mathrm{cal}} = 6{,}803$)}
+\label{tab:ood_same}
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{llrrrr}
+\toprule
+Backbone & Score & AUROC & AUPR & $\alpha{=}0.01$ Rej.\ (FR) & $\alpha{=}0.05$ Rej.\ (FR) \\
+\midrule
+\texttt{CP-Net} (polar) & $S_{\mathrm{lib}}$ (ours) & \textbf{0.9658} & \textbf{0.8105} & \textbf{55.13\%} (0.93\%) & \textbf{76.50\%} (5.12\%) \\
+\texttt{CP-Net} (polar) & MSP (cal.\ quant.) & 0.7953 & 0.3668 & 12.88\% (1.04\%) & 29.75\% (4.88\%) \\
+\texttt{CP-Net} (polar) & Energy ($-\log\sum e^z$) & 0.7746 & 0.3143 & 9.25\% (1.10\%) & 26.50\% (4.84\%) \\
+\texttt{CP-Net} (polar) & Softmax LAC & 0.7953 & 0.3668 & 0.00\% (0.00\%) & 17.25\% (1.78\%) \\
+\midrule
+\texttt{DAPNet-34} & Softmax LAC (0.9617) & 0.9168 & 0.6607 & 0.00\% (0.00\%) & 65.13\% (4.31\%) \\
+\texttt{DAPNet-34} & MSP / Energy & 0.9168 & 0.6607 & --- & 69.00\% / 36.88\% \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figs/fig7_ood_34class.png}
+\caption{Audited open-set quad-mixture rejection vs.\ ID false rejection on the 34-class protocol ($N_{\mathrm{cal}} = 6{,}803$), comparing \texttt{CP-Net} $S_{\mathrm{lib}}$ directly against same-backbone \texttt{CP-Net} MSP/Energy and \texttt{DAPNet-34} baselines.}
+\label{fig:ood}
+\end{figure}
+
+\subsection{Error taxonomy}\label{sec:taxonomy}
+Fig.~\ref{fig:taxonomy} breaks down the 80 argmax errors of the primary \texttt{DPCANet-v3-RCLF} ($\tau = 1.0$) model: 53 under-prediction omissions (66.25\%, one primitive missed), 10 over-prediction hallucinations (12.50\%), and 17 cross-defect substitutions (21.25\%). The omitted primitive is Loc in 25 (47.17\%), Scratch in 16 (30.19\%), and Edge-Loc in 12 (22.64\%) cases; Center, Donut, Edge-Ring, Near-Full, and Random are never omitted. At $\tau = 0.5$ (78 errors), the split is 52 omissions (Loc 24, Scratch 16, Edge-Loc 12), 10 hallucinations, and 16 substitutions. Errors concentrate on faint secondary additions near the annotation boundary.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figs/fig8_error_taxonomy.png}
+\caption{Audited taxonomy of the 80 argmax errors of \texttt{DPCANet-v3-RCLF} ($\tau = 1.0$): error types (a) and omitted secondary primitives (b).}
+\label{fig:taxonomy}
+\end{figure}
+
+\subsection{Latency and memory footprint}
+Benchmarked consistently via a single timing protocol---CUDA events under \texttt{torch.inference\_mode()} in FP32 with cuDNN benchmark enabled on an NVIDIA GeForce RTX 4050 Laptop GPU (PyTorch 2.5.1)---\texttt{DPCANet-v3-RCLF} (787,579 params) runs in 8.20 ms/wafer ($B=1$ single pass), 7.59 ms/wafer ($B=8$ batched $D_4$), and 0.54 ms/wafer ($B=64$) in eager Python mode, where kernel-launch overhead dominates. Freezing the traced graph via \texttt{torch.jit.trace} eliminates launch overhead and runs in \textbf{3.99 ms/wafer} ($B=1$ single pass), \textbf{3.69 ms/wafer} ($B=8$ batched $D_4$), and \textbf{0.46 ms/wafer} amortized at $B=64$ ($\approx 2{,}179$ wafers/s), with 54.8 MB peak GPU tensor allocation (\texttt{latency\_vram\_audit.json}). RDP-Net reports 27.45 ms/sample at $B=1$ on an RTX 3080~\cite{liu2025rdpnet}; different GPUs make cross-hardware comparison indicative only.
+
+\section{Cleanroom Cost Model}\label{sec:econ}
+Following prior scenario constants (not measured fab data), we assign escape $c_e = \$10{,}000$, single-defect recipe confusion $c_c = \$200$, spurious maintenance trigger $c_s = \$500$, and SEM review $c_r = \$50$ (a $200:1$ escape-to-review ratio).
+
+For the primary \texttt{DPCANet-v3-RCLF} ($\tau = 1.0$, 80 errors), the unreviewed point predictor comprises 71 compound/normal escapes, 9 single-defect confusions, and 10 hallucination triggers, while deployed non-empty RAPS ($\alpha = 0.01$) leaves 40 residual singleton misses (costed conservatively as full escapes) and 599 reviews:
+\begin{align}
+L_{\mathrm{base}} &= 71c_e + 9c_c + 10c_s = \$716{,}800, \\
+L_{\mathrm{dep}}  &= 40c_e + 599c_r = \$429{,}950.
+\end{align}
+This saves \$286,850 (40.02\%, \$37.73/wafer) relative to unreviewed argmax (\$281,850 conservatively dropping the \$5,000 spurious term), with break-even $31c_e - 23{,}150 > 0 \iff c_e > \$746.77$. Under post-hoc $\tau = 0.5$ (78 errors: 69 escapes, 9 confusions, 10 spurious), $L_{\mathrm{base}} = \$696{,}800$ drops only to $L_{\mathrm{dep}} = 54c_e + 169c_r = \$548{,}450$ (saving \$148,350, 21.29\%) because fewer wafers are deferred under a $200:1$ escape-to-review ratio.
+
+\textbf{Two critical caveats from Table~\ref{tab:triage_all} and Fig.~\ref{fig:d4_cost}(b).} First, under the assumed $200:1$ cost ratio, higher-deferral backbones (\texttt{HFEdgeDPCANet} at 1,374 reviews: \$358,700; Dual-ensemble: \$384,300; Tri-ensemble: \$405,800) achieve lower total ledger loss than 169--170 review policies (\$508,500--\$548,450); low-deferral operating points are warranted only when inline SEM review capacity is hard-capped (e.g., $\le 200$ wafers, $<3\%$ queue rate). Second, at matched deferral volume across \emph{every} row of Table~\ref{tab:triage_all}, naive max-softmax deferral yields lower ledger loss than conformal RAPS (\$369,950 vs.\ \$429,950 at $\tau=1.0$; \$538,450 vs.\ \$548,450 at $\tau=0.5$; \$468,500 vs.\ \$508,500 on the stack). Conformal triage therefore cannot be sold on raw dollars alone; its value lies in finite-sample coverage guarantees, multi-class shortlists for reviewers, and online drift adaptation.
+
+\section{Validity, Limitations, and Reproducibility}
+\emph{Full auditability.} Every closed-world accuracy, RAPS, matched-volume softmax, Mondrian, ACI, same-backbone OOD, taxonomy, and latency figure in this paper comes directly from saved checkpoints (\texttt{dpcanet\_v3\_rclf\_trial02\_best.pt}, \texttt{cpnet\_best.pt}, \texttt{dapnet\_34class\_best.pt}, and Table~\ref{tab:triage_all} caches) with per-wafer predictions and verification scripts archived in the public repository~\cite{sharma2026repo}. \emph{Unpaired external comparison.} A paired test against RDP-Net requires its released per-wafer predictions. \emph{Synthetic shift and costs.} Drift trajectories and cleanroom unit costs are scenario models, not measured fab telemetry. \emph{Semi-synthetic benchmark.} MixedWM38 is constructed from single-label WM-811K patterns; absent combinations (e.g., C+D, EL+ER) reflect dataset construction rather than process physics.
+
+\section{Conclusion}
+Wrapping a single audited 0.788 M-parameter model (\texttt{DPCANet-v3-RCLF}, $\tau = 1.0$) in split-conformal RAPS converts a 98.95\% point classifier into a three-tier triage policy achieving 99.474\% operational coverage, 92.12\% singleton automation at 99.429\% precision, online drift recovery via ACI (alongside transparent reporting of 19.3-class set inflation), and polar compositional novelty detection (AUROC 0.9658, beating same-backbone softmax/energy by $+0.17$ AUROC) on unseen quad-mixtures. Future work includes cost-aware conformal thresholds, paired comparison with released RDP-Net predictions, 300 mm tiled inference, and INT8 deployment.
+
+\section*{Acknowledgment}
+The authors thank Dr.\ Sumathi G., Faculty Coordinator, School of Electronics Engineering (SENSE), Vellore Institute of Technology, for her guidance throughout this work.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

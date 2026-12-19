@@ -1,0 +1,3 @@
+tag,total_errors,omissions,hallucinations,substitutions,omit_Center,omit_Donut,omit_Edge_Loc,omit_Edge_Ring,omit_Loc,omit_Near_Full,omit_Scratch,omit_Random
+tau=0.5,78,52,10,16,0,0,12,0,24,0,16,0
+tau=1.0,80,53,10,17,0,0,12,0,25,0,16,0
